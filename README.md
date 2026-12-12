@@ -1,1 +1,21 @@
-Scalability & Resilience Audit ReportAudit CriterionVerification StatusArchitectural Evidence in This BuildExternal Shared Cache vs. In-Memory Anti-PatternPASSUses a dedicated redis:7-alpine container (redis://redis:6379) rather than a process-local JS Map or object. All scaled web replicas read/write to the same Redis state, preventing cache desynchronization across containers.Cache Expiration (TTL) & EvictionPASSEnforces an explicit 60-second TTL on every write via redisClient.set(cacheKey, JSON.stringify(freshData), { EX: 60 }), backed by --maxmemory 128mb --maxmemory-policy allkeys-lru in docker-compose.yml to prevent memory leaks or permanently stale keys.Resource Requests & LimitsPASSdocker-compose.yml defines explicit deploy.resources.limits (cpus: '0.50', memory: 256M) and reservations (cpus: '0.25', memory: 128M) per web replica. Capping CPU at 0.50 ensures docker stats accurately reports utilization percentages relative to the container's quota rather than total host cores.Flapping / Stabilization WindowsPASSautoscaler.ps1 implements a 20-second $Cooldown window ($TimeSinceScale -ge $Cooldown) plus a 30% hysteresis deadband (scales up at > 50% CPU, scales down at < 20% CPU), preventing rapid container thrashing during transient traffic bursts.
+# Docker Auto-Scaling & Distributed Redis Caching
+
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-Express-339933?logo=nodedotjs&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-Cache--Aside-DC382D?logo=redis&logoColor=white)
+![NGINX](https://img.shields.io/badge/NGINX-Dynamic_Load_Balancer-009639?logo=nginx&logoColor=white)
+
+A horizontally scalable web service demonstrating the **Cache-Aside (Lazy-Loading)** pattern with a shared **Redis** instance, **NGINX** dynamic DNS load balancing, and an automated **CPU-based container autoscaler** with anti-flapping stabilization cooldowns.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    Client["Client (Browser / Load Test)"] --> NGINX["NGINX Load Balancer (:8080)"]
+    NGINX --> Web1["Web Replica 1 (Node.js)"]
+    NGINX --> Web2["Web Replica 2..6 (Auto-Scaled)"]
+    Web1 <--> Redis[("Shared Redis Cache (60s TTL)")]
+    Web2 <--> Redis
+    Auto["autoscaler.ps1 (CPU Monitor)"] -.->|"Scales 2–6"| Web2
